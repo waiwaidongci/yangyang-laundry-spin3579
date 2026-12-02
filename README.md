@@ -43,10 +43,11 @@ curl --fail http://127.0.0.1:18248/api/auth/login \
 
 ## 观测与算法
 
-每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
+每行均需提供批次内唯一的 `id` 与固定机号 `machine_no`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
 
 | 字段 | 输入范围 |
 |---|---|
+| `machine_no` | 1–32 位，`A-Za-z0-9._-` |
 | `rms_mm_s` | 0–40 |
 | `amps` | 0–60 |
 | `spin_up_s` | 0–240 |
@@ -54,12 +55,42 @@ curl --fail http://127.0.0.1:18248/api/auth/login \
 
 调优字段为 `contamination`。可查阅 `backend/src/domain/algorithm.py` 中的拟合、指标和导出字段。`fixture.py` 固定模拟数据随机种子，作业保存输入哈希及算法参数。演示数据用于验证代码和交接流程，门槛为该模拟团队的验收设置。
 
+## 外包视图与纯差分隐私
+
+班组（analyst/reviewer/reader）继续通过隔离森林看到完整原始得分、越界主信号和相对得分；**外包只看固定机号、脱水排修顺序和首查信号**，原始得分与测量值不出服务。外发文档的每个条目仅含：
+
+```json
+{"rank": 1, "machine_no": "M03", "first_signal": "out_of_bound"}
+```
+
+隐私定义在 `backend/src/domain/privacy.py`。邻接关系为「增删任一台机器的整组观测」，在该邻接下满足纯 (ε, δ=0) 差分隐私：
+
+- 排修顺序由**指数机制**生成，效用为每台机器的最高裁剪异常分（裁剪到 `[0,1]`，敏感度 1），异常分高的机器更可能排前；
+- 每台机器的首查信号由**拉普拉斯机制**对裁剪后的越界指示量加噪并按 0.5 阈值发布；各机器用互不相交的观测，按并行组合整向量只花一次 `signal_epsilon`；
+- 单张外发单固定成本 `ranking_epsilon(0.6) + signal_epsilon(0.4) = 1.0`，月度纯 ε 预算为 `4.0`，即每月最多四张单。预算常数见 `/api/workflow` 的 `privacy` 段。
+
+### 签发、预算与回执
+
+只有 `reviewer` 能签发，且对应运行必须 `succeeded` 并已 `approve`。
+
+1. `POST /api/dispatches` 携带 `run_id`、`shift`（`day`/`night`）和必带的 `Idempotency-Key` 头。
+2. 两班共用当月唯一一条预算账，签发在该行上加锁串行；剩余额度不足一张单（`< 1.0`）时返回 `409 monthly_budget_exhausted`，停发新单，且不写单、不扣额度。
+3. 新观测要外发，须先导入新批次、跑出**新的 run** 并重新审核签发；同一 run 不能重复外发（`409 dispatch_already_issued`）。
+4. 回执丢失后用**同一个** `Idempotency-Key` 重试：返回原单（HTTP 200），不重复扣额度；不同 run 复用同一键返回 `409 request_key_conflict`。
+5. 班组可回读用量：`GET /api/dispatches/budget?period=YYYY-MM`（默认当月）查看总额、已用与剩余 ε；`GET /api/dispatches` 分页列单；`GET /api/dispatches/{id}` 取含机制说明的明细。
+6. 外包取件走 `GET /api/dispatches/run/{run_id}/document`（JSON）或同前缀 `document.csv`，只含机号、顺序、首查信号三列。
+
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
-- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
+- `backend/src/domain/` 定义观测、算法、复核门槛、样本以及外包视图的纯差分隐私机制（`privacy.py`）。
+- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询；外发单与月度预算见 `dispatches.py` 同名文件。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
-- `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
+- `backend/migrations/` 保存数据库约束，`003_dispatches.sql` 建立月度预算账与外发单表。角色、作业状态、审核及班次枚举同时见 `backend/src/enums.py`。
+- `backend/tests/` 用不依赖数据库的属性测试验证纯 DP 机制（确定性、指数机制倾向、邻接 ε 界、拉普拉斯阈值、并行组合）、机号契约与预算/幂等业务规则：
+
+```bash
+cd backend && python3 -m pytest tests/ -q
+```
 
 本地开发可在宿主机运行 Python 3.11。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
 

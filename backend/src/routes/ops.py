@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 
 from src.cache import client
 from src.database import pool
-from src.domain import contract, decision
+from src.domain import contract, decision, privacy
 from src.enums import Role
 from src.models import audit
 from src.principal import require
@@ -26,10 +26,19 @@ def workflow():
     return {
         "project": contract.SLUG, "title": contract.TITLE, "method": contract.METHOD,
         "team": contract.TEAM, "workflow": contract.WORKFLOW, "downstream": contract.DOWNSTREAM,
+        "outsourcing": contract.OUTSOURCING,
         "resource": f"/api/{contract.RESOURCE}", "sample_file": contract.SAMPLE_FILE,
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
         "handoff_rule": decision.RULE,
+        "privacy": {
+            "definition": "pure_epsilon_differential_privacy",
+            "adjacency": "add_or_remove_all_observations_of_one_machine",
+            "dispatch_epsilon_cost": privacy.DISPATCH_EPSILON,
+            "ranking_epsilon": privacy.RANKING_EPSILON,
+            "signal_epsilon": privacy.SIGNAL_EPSILON,
+            "monthly_epsilon_budget": privacy.MONTHLY_EPSILON_BUDGET,
+        },
     }
 
 

@@ -17,3 +17,8 @@ class RunState(StrEnum):
 class Verdict(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
+
+
+class Shift(StrEnum):
+    DAY = "day"
+    NIGHT = "night"
